@@ -664,6 +664,77 @@ class NewAPICheckin:
             return None
 
 
+def _as_bool(value, default: bool = True) -> bool:
+    """把 true/false、"false"、0/1、"禁用" 等写法统一成布尔值"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        s = value.strip().lower()
+        if s in ('1', 'true', 'yes', 'y', 'on', '是', '启用'):
+            return True
+        if s in ('0', 'false', 'no', 'n', 'off', '否', '禁用'):
+            return False
+    return default
+
+
+def _normalize_url(url) -> str:
+    """补全协议头、去掉空白与零宽字符；无效时返回空字符串"""
+    if not isinstance(url, str):
+        return ''
+    url = url.replace('\ufeff', '').replace('\u200b', '').replace('\u200c', '').replace('\u200d', '')
+    url = url.strip().strip('"\'')
+    if not url:
+        return ''
+    if url.startswith('//'):
+        url = 'https:' + url
+    elif not re.match(r'^https?://', url, re.I):
+        url = 'https://' + url.lstrip('/')
+    if re.match(r'^https?://$', url, re.I) or re.match(r'^https?:/$', url, re.I):
+        return ''
+    return url
+
+
+def _strip_json_comments(text: str) -> str:
+    """容忍手写 JSON：去掉 BOM/零宽字符、// 与 # 行注释、/* */ 块注释、尾随逗号"""
+    text = text.replace('\ufeff', '').replace('\u200b', '').replace('\u200c', '').replace('\u200d', '')
+    text = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
+    kept = []
+    for line in text.splitlines():
+        buf = []
+        in_str = False
+        quote = ''
+        esc = False
+        i = 0
+        while i < len(line):
+            ch = line[i]
+            if in_str:
+                buf.append(ch)
+                if esc:
+                    esc = False
+                elif ch == '\\':
+                    esc = True
+                elif ch == quote:
+                    in_str = False
+                i += 1
+                continue
+            if ch in '"\'':
+                in_str = True
+                quote = ch
+                buf.append(ch)
+                i += 1
+                continue
+            if (ch == '/' and i + 1 < len(line) and line[i + 1] == '/') or ch == '#':
+                break
+            buf.append(ch)
+            i += 1
+        kept.append(''.join(buf))
+    text = '\n'.join(kept)
+    text = re.sub(r',\s*([}\]])', r'\1', text)
+    return text.strip()
+
+
 def parse_accounts(accounts_str: str) -> list:
     """
     解析账号配置
@@ -673,51 +744,80 @@ def parse_accounts(accounts_str: str) -> list:
     2. 多账号: BASE_URL1#SESSION1,BASE_URL2#SESSION2
     3. JSON格式: [{"url": "...", "session": "...", "access_token": "..."}]
        JSON 条目可带 "enabled": false 临时停用该账号（默认 true）
+
+    JSON 解析较宽容：允许 BOM、// 与 # 行注释、/* */ 块注释、尾随逗号，
+    也接受 {"accounts": [...]} 这种云端配置外壳；url 缺少协议头时自动补 https://
     """
     accounts = []
 
     if not accounts_str:
         return accounts
 
-    # 尝试 JSON 格式
-    try:
-        data = json.loads(accounts_str)
-        if isinstance(data, list):
-            for item in data:
-                if isinstance(item, dict) and 'url' in item and 'session' in item:
-                    account = {
-                        'url': item['url'],
-                        'session': item['session'],
-                        'name': item.get('name', '')
-                    }
-                    # enabled=false 时跳过该账号（缺省视为启用）
-                    if 'enabled' in item:
-                        account['enabled'] = bool(item['enabled'])
-                    # 如果提供了 user_id，添加到账号信息中
-                    if 'user_id' in item:
-                        account['user_id'] = item['user_id']
-                    # 如果提供了 cf_clearance，添加到账号信息中
-                    if 'cf_clearance' in item:
-                        account['cf_clearance'] = item['cf_clearance']
-                    # 如果提供了登录账号密码，添加到账号信息中
-                    if 'login_username' in item:
-                        account['login_username'] = item['login_username']
-                    if 'login_password' in item:
-                        account['login_password'] = item['login_password']
-                    # 如果提供了系统访问令牌，添加到账号信息中
-                    if 'access_token' in item:
-                        account['access_token'] = item['access_token']
-                    accounts.append(account)
+    # 尝试 JSON 格式（先用原文，再用去掉注释后的文本）
+    data = None
+    for cand in (accounts_str, _strip_json_comments(accounts_str)):
+        try:
+            data = json.loads(cand)
+            break
+        except (json.JSONDecodeError, TypeError):
+            continue
+
+    # 整串被多包了一层引号时再解一次
+    if isinstance(data, str):
+        try:
+            data = json.loads(_strip_json_comments(data))
+        except (json.JSONDecodeError, TypeError):
+            data = None
+
+    # 云端配置可能是 {"accounts": [...]}
+    if isinstance(data, dict) and isinstance(data.get('accounts'), list):
+        data = data['accounts']
+
+    if data is None:
+        stripped = accounts_str.lstrip()
+        if stripped[:1] in ('[', '{'):
+            print('[错误] NEWAPI_ACCOUNTS 看起来是 JSON，但解析失败')
+            print('  常见原因：引号/括号不配对、值被换行截断、用了中文标点')
+            print('  解析器已尝试：原文 / 去注释 / 去尾随逗号')
             return accounts
-    except json.JSONDecodeError:
-        pass
+
+    if isinstance(data, list):
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            if 'url' not in item or ('session' not in item and 'access_token' not in item):
+                continue
+            account = {
+                'url': _normalize_url(item['url']),
+                'session': item.get('session') or '',
+                'name': item.get('name', '')
+            }
+            # enabled=false 时跳过该账号（缺省视为启用）
+            if 'enabled' in item:
+                account['enabled'] = _as_bool(item['enabled'], True)
+            # 如果提供了 user_id，添加到账号信息中
+            if 'user_id' in item:
+                account['user_id'] = item['user_id']
+            # 如果提供了 cf_clearance，添加到账号信息中
+            if 'cf_clearance' in item:
+                account['cf_clearance'] = item['cf_clearance']
+            # 如果提供了登录账号密码，添加到账号信息中
+            if 'login_username' in item:
+                account['login_username'] = item['login_username']
+            if 'login_password' in item:
+                account['login_password'] = item['login_password']
+            # 如果提供了系统访问令牌，添加到账号信息中
+            if 'access_token' in item:
+                account['access_token'] = item['access_token']
+            accounts.append(account)
+        return accounts
 
     # 简单格式: URL#SESSION 或 URL#SESSION#ACCESS_TOKEN，多账号用逗号分隔
     for part in accounts_str.split(','):
         part = part.strip()
         if '#' in part:
             fields = part.split('#')
-            url = fields[0].strip()
+            url = _normalize_url(fields[0])
             session = fields[1].strip() if len(fields) > 1 else ''
             access_token = fields[2].strip() if len(fields) > 2 else ''
             accounts.append({
@@ -729,6 +829,8 @@ def parse_accounts(accounts_str: str) -> list:
                 accounts[-1]['access_token'] = access_token
 
     return accounts
+
+
 
 
 def load_config_from_cloud(config_url: str, config_auth: str = None) -> Optional[str]:
@@ -849,19 +951,75 @@ def load_config_from_cloud(config_url: str, config_auth: str = None) -> Optional
 
 
 def load_env_file():
-    """加载脚本同目录下的 .env 文件到环境变量"""
+    """加载脚本同目录下的 .env 文件到环境变量（支持跨多行的 JSON 值）"""
     env_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), '.env')
-    if os.path.isfile(env_file):
+    if not os.path.isfile(env_file):
+        return
+    with open(env_file, 'r', encoding='utf-8') as f:
+        lines = f.read().splitlines()
+
+    i = 0
+    while i < len(lines):
+        line = lines[i].strip()
+        i += 1
+        if not line or line.startswith('#') or '=' not in line:
+            continue
+        key, _, value = line.partition('=')
+        key = key.strip()
+        value = value.strip()
+        # JSON 值可能被换行排版，继续吞行直到能解析成完整 JSON
+        if value[:1] in ('[', '{'):
+            buf = value
+            while True:
+                try:
+                    json.loads(_strip_json_comments(buf))
+                    break
+                except (json.JSONDecodeError, TypeError):
+                    pass
+                if i >= len(lines):
+                    break
+                nxt = lines[i]
+                if re.match(r'^[A-Za-z_][A-Za-z0-9_]*\s*=', nxt):
+                    break
+                buf += '\n' + nxt
+                i += 1
+            value = buf.strip()
+        if key and value:
+            os.environ.setdefault(key, value)
+
+
+def _read_accounts_from_env_file(env_file: str) -> str:
+    """从 .env 读取 NEWAPI_ACCOUNTS，支持跨多行的 JSON 配置"""
+    try:
         with open(env_file, 'r', encoding='utf-8') as f:
-            for line in f:
-                line = line.strip()
-                if not line or line.startswith('#') or '=' not in line:
-                    continue
-                key, _, value = line.partition('=')
-                key = key.strip()
-                value = value.strip()
-                if key and value:
-                    os.environ.setdefault(key, value)
+            lines = f.read().splitlines()
+    except OSError:
+        return ''
+
+    for idx, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped.startswith('NEWAPI_ACCOUNTS='):
+            continue
+        value = stripped[len('NEWAPI_ACCOUNTS='):]
+        try:
+            json.loads(_strip_json_comments(value))
+            return value
+        except (json.JSONDecodeError, TypeError):
+            pass
+        buf = value
+        for nxt in lines[idx + 1:]:
+            if re.match(r'^[A-Za-z_][A-Za-z0-9_]*\s*=', nxt):
+                break
+            buf += '\n' + nxt
+            try:
+                json.loads(_strip_json_comments(buf))
+                return buf.strip()
+            except (json.JSONDecodeError, TypeError):
+                continue
+        return buf.strip()
+    return ''
+
+
 
 
 def build_advice(message: str) -> str:
@@ -881,6 +1039,49 @@ def build_advice(message: str) -> str:
     if 'session' in m or '过期' in m:
         return 'Session 已失效：可配置账号密码自动续期，或改用系统访问令牌（推荐）'
     return ''
+
+
+def _write_accounts_to_env_file(env_file: str, accounts_str: str) -> bool:
+    """把 NEWAPI_ACCOUNTS 写回 .env：跨多行排版的 JSON 整块替换，其余行原样保留"""
+    try:
+        with open(env_file, 'r', encoding='utf-8') as f:
+            raw = f.read()
+    except OSError:
+        return False
+    lines = raw.splitlines()
+    start = None
+    for i, line in enumerate(lines):
+        if line.strip().startswith('NEWAPI_ACCOUNTS='):
+            start = i
+            break
+    if start is None:
+        return False
+
+    end = start
+    first_val = lines[start].strip()[len('NEWAPI_ACCOUNTS='):]
+    if first_val[:1] in ('[', '{'):
+        try:
+            json.loads(_strip_json_comments(first_val))
+        except (json.JSONDecodeError, TypeError):
+            j = start + 1
+            while j < len(lines):
+                if re.match(r'^[A-Za-z_][A-Za-z0-9_]*\s*=', lines[j]):
+                    break
+                buf = '\n'.join([first_val] + lines[start + 1:j + 1])
+                end = j
+                try:
+                    json.loads(_strip_json_comments(buf))
+                    break
+                except (json.JSONDecodeError, TypeError):
+                    j += 1
+
+    new_lines = lines[:start] + ['NEWAPI_ACCOUNTS=' + accounts_str] + lines[end + 1:]
+    new_content = '\n'.join(new_lines)
+    if raw.endswith('\n'):
+        new_content += '\n'
+    with open(env_file, 'w', encoding='utf-8') as f:
+        f.write(new_content)
+    return True
 
 
 def main():
@@ -909,13 +1110,9 @@ def main():
     if not accounts_str:
         env_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), '.env')
         if os.path.isfile(env_file):
-            with open(env_file, 'r', encoding='utf-8') as f:
-                for line in f:
-                    line = line.strip()
-                    if line.startswith('NEWAPI_ACCOUNTS='):
-                        accounts_str = line[len('NEWAPI_ACCOUNTS='):]
-                        from_env_file = True
-                        break
+            accounts_str = _read_accounts_from_env_file(env_file)
+            if accounts_str:
+                from_env_file = True
 
     if not accounts_str:
         print('[错误] 未配置账号信息')
@@ -926,6 +1123,9 @@ def main():
 
     if not accounts:
         print('[错误] 账号配置解析失败')
+        print('  提示：NEWAPI_ACCOUNTS 需为 JSON 数组，或 URL#SESSION 简单格式')
+        print('  常见原因：JSON 括号/引号不配对、整段配置被换行后只读到第一行、')
+        print('            url 字段缺失或为空、session 与 access_token 都没有')
         sys.exit(1)
 
     enabled_accounts = [a for a in accounts if a.get('enabled', True)]
@@ -949,16 +1149,32 @@ def main():
     session_updated = False
 
     for i, account in enumerate(enabled_accounts, 1):
-        url = account['url']
-        session_cookie = account['session']
+        name = account.get('name') or f'账号{i}'
+        url = _normalize_url(account.get('url', ''))
+        session_cookie = account.get('session') or ''
         user_id = account.get('user_id')
         cf_clearance = account.get('cf_clearance')
         login_username = account.get('login_username')
         login_password = account.get('login_password')
         access_token = account.get('access_token')
-        name = account.get('name') or f'账号{i}'
 
         print(f'[{i}/{len(enabled_accounts)}] {name}')
+        if not url:
+            raw_url = repr(account.get('url'))[:80]
+            print('  站点: (空)')
+            print(f'  [错误] url 为空或无效（原值 {raw_url}），已跳过该账号')
+            print('  请检查 NEWAPI_ACCOUNTS：url 必须形如 https://example.com')
+            fail_count += 1
+            checkin_results.append({
+                'name': name,
+                'success': False,
+                'message': 'url 配置为空或无效',
+                'session_expired': False,
+                'advice': '修正 NEWAPI_ACCOUNTS 中该账号的 url 字段（需带 https://）'
+            })
+            print()
+            continue
+        account['url'] = url
         print(f'  站点: {NewAPICheckin._mask_url(url)}')
         if user_id:
             print(f'  用户ID: {NewAPICheckin._mask_user_id(user_id)}')
@@ -1146,20 +1362,10 @@ def main():
     if from_env_file and session_updated and not os.environ.get('GITHUB_ACTIONS'):
         env_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), '.env')
         print('\n[Session] 检测到 session 已更新，正在回写 .env...')
-        new_accounts_str = json.dumps(accounts, ensure_ascii=False)
-        with open(env_file, 'r', encoding='utf-8') as f:
-            content = f.read()
-        marker = 'NEWAPI_ACCOUNTS='
-        idx = content.find(marker)
-        if idx != -1:
-            line_end = content.find('\n', idx)
-            if line_end == -1:
-                line_end = len(content)
-            new_line = marker + new_accounts_str
-            new_content = content[:idx] + new_line + content[line_end:]
-            with open(env_file, 'w', encoding='utf-8') as f:
-                f.write(new_content)
+        if _write_accounts_to_env_file(env_file, json.dumps(accounts, ensure_ascii=False)):
             print('[Session] .env 已更新')
+        else:
+            print('[Session] 未找到 NEWAPI_ACCOUNTS 行，.env 未修改')
 
     # 如果全部失败则返回错误码
     if enabled_accounts and fail_count == len(enabled_accounts):
