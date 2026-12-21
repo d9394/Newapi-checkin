@@ -43,6 +43,12 @@ def _split_results(results: List[Dict[str, Any]]):
     return success_list, fail_list, skipped_list
 
 
+def _skip_names(skipped_list: List[Dict[str, Any]]) -> str:
+    """把被跳过账号的名字拼成一行（用「、」分隔）"""
+    names = [str(r.get('name') or '未知账号') for r in skipped_list]
+    return '、'.join(names)
+
+
 def _skip_suffix(skipped_count: int) -> str:
     """汇总行后缀：有跳过账号时追加「，跳过 N」"""
     return f'，跳过 {skipped_count}' if skipped_count else ''
@@ -90,9 +96,7 @@ def build_report_text(results: List[Dict[str, Any]], execution_time: str) -> str
         lines.append('')
 
     if skipped_list:
-        lines.append(f'⏭️ 跳过 ({len(skipped_list)}个):')
-        for r in skipped_list:
-            lines.append(f'  {r.get("name", "未知账号")} | {r.get("message", "已跳过")}')
+        lines.append(f'⏭️ 跳过 ({len(skipped_list)}个): {_skip_names(skipped_list)}')
         lines.append('')
 
     lines.append('-' * 40)
@@ -156,11 +160,9 @@ def build_report_html(results: List[Dict[str, Any]], execution_time: str) -> str
                          f'💡 {r["advice"]}</td></tr>')
 
     if skipped_list:
-        rows += '<tr><td colspan="4" style="background:#f7fafc;font-weight:bold;padding:6px 10px;">'
-        rows += f'⏭️ 跳过 ({len(skipped_list)}个)</td></tr>'
-        for r in skipped_list:
-            rows += f'<tr><td style="padding:4px 10px;">{r.get("name", "未知账号")}</td>'
-            rows += f'<td colspan="3" style="padding:4px 10px;color:#718096;">{r.get("message", "已跳过")}</td></tr>'
+        rows += '<tr><td style="padding:4px 10px;">'
+        rows += f'⏭️ 跳过 ({len(skipped_list)}个)</td>'
+        rows += f'<td colspan="3" style="padding:4px 10px;color:#718096;">{_skip_names(skipped_list)}</td></tr>'
 
     total = len(success_list) + len(fail_list)
     success_count = len(success_list)
@@ -258,12 +260,7 @@ def build_report_markdown(results: List[Dict[str, Any]], execution_time: str) ->
         lines.append('')
 
     if skipped_list:
-        lines.append(f'### ⏭️ 跳过 ({len(skipped_list)}个)')
-        lines.append('')
-        lines.append('| 账号 | 原因 |')
-        lines.append('|------|------|')
-        for r in skipped_list:
-            lines.append(f'| {r.get("name", "未知账号")} | {r.get("message", "已跳过")} |')
+        lines.append(f'**⏭️ 跳过 ({len(skipped_list)}个)**: {_skip_names(skipped_list)}')
         lines.append('')
 
     total = len(success_list) + len(fail_list)
@@ -320,9 +317,7 @@ def build_report_plain(results: List[Dict[str, Any]], execution_time: str) -> st
 
     if skipped_list:
         lines.append('')
-        lines.append(f'⏭️ 跳过 {len(skipped_list)} 个')
-        for r in skipped_list:
-            lines.append(f'· {r.get("name", "未知账号")}: {r.get("message", "已跳过")}')
+        lines.append(f'⏭️ 跳过 {len(skipped_list)} 个: {_skip_names(skipped_list)}')
 
     total = len(success_list) + len(fail_list)
     skip_suffix = _skip_suffix(len(skipped_list))
