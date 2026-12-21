@@ -19,7 +19,7 @@ try:
 except ImportError:
     requests = None
 
-from notifier import format_quota
+from notifier import format_quota, _split_results, _skip_suffix, _title_skip_suffix
 
 
 class DingTalkNotifier:
@@ -165,8 +165,7 @@ def build_checkin_report(results: List[Dict[str, Any]], execution_time: str) -> 
     Returns:
         Markdown 格式的报告内容
     """
-    success_list = [r for r in results if r.get('success')]
-    fail_list = [r for r in results if not r.get('success')]
+    success_list, fail_list, skipped_list = _split_results(results)
     
     # 标题
     lines = [
@@ -211,20 +210,35 @@ def build_checkin_report(results: List[Dict[str, Any]], execution_time: str) -> 
                 lines.append(f'> 💡 {r["advice"]}')
         lines.append('')
     
+    # 跳过列表（enabled=false）
+    if skipped_list:
+        lines.append(f'## ⏭️ 跳过 ({len(skipped_list)}个)')
+        lines.append('')
+        lines.append('| 账号 | 原因 |')
+        lines.append('|------|------|')
+        for r in skipped_list:
+            name = r.get('name', '未知账号')
+            message = r.get('message', '已跳过')
+            lines.append(f'| {name} | {message} |')
+        lines.append('')
+
     # 汇总
     lines.append('---')
     lines.append('')
     
-    total = len(results)
+    total = len(success_list) + len(fail_list)
     success_count = len(success_list)
     fail_count = len(fail_list)
+    skip_suffix = _skip_suffix(len(skipped_list))
     
-    if fail_count == 0:
-        lines.append(f'**汇总**: 全部成功 ✨ ({success_count}/{total})')
+    if total == 0 and skipped_list:
+        lines.append(f'**汇总**: 全部跳过 ⏭️ ({len(skipped_list)}个账号)')
+    elif fail_count == 0:
+        lines.append(f'**汇总**: 全部成功 ✨ ({success_count}/{total}){skip_suffix}')
     elif success_count == 0:
-        lines.append(f'**汇总**: 全部失败 ⚠️ ({fail_count}/{total})')
+        lines.append(f'**汇总**: 全部失败 ⚠️ ({fail_count}/{total}){skip_suffix}')
     else:
-        lines.append(f'**汇总**: 成功 {success_count}，失败 {fail_count}')
+        lines.append(f'**汇总**: 成功 {success_count}，失败 {fail_count}{skip_suffix}')
     
     # 如果有 session 失效的账号，添加提醒
     expired_accounts = [r for r in fail_list if r.get('session_expired') or 
@@ -265,15 +279,21 @@ def send_checkin_notification(results: List[Dict[str, Any]], execution_time: Opt
     report = build_checkin_report(results, execution_time)
     
     # 生成标题（用于消息列表预览）
-    success_count = len([r for r in results if r.get('success')])
-    fail_count = len([r for r in results if not r.get('success')])
+    succ, fail, skipped = _split_results(results)
+    success_count = len(succ)
+    fail_count = len(fail)
+    skipped_count = len(skipped)
+    skip_title = _title_skip_suffix(skipped_count)
+    skip_part = f'/跳过{skipped_count}' if skipped_count else ''
     
-    if fail_count == 0:
-        title = f'✅ 签到成功 ({success_count}个账号)'
+    if success_count == 0 and fail_count == 0 and skipped_count:
+        title = f'⏭️ 签到全部跳过 ({skipped_count}个账号)'
+    elif fail_count == 0:
+        title = f'✅ 签到成功 ({success_count}个账号{skip_title})'
     elif success_count == 0:
-        title = f'❌ 签到失败 ({fail_count}个账号)'
+        title = f'❌ 签到失败 ({fail_count}个账号{skip_title})'
     else:
-        title = f'📋 签到完成 (成功{success_count}/失败{fail_count})'
+        title = f'📋 签到完成 (成功{success_count}/失败{fail_count}{skip_part})'
     
     # 发送通知
     notifier = DingTalkNotifier(webhook_url, secret if secret else None)
