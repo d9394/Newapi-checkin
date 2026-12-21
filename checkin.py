@@ -1301,9 +1301,23 @@ def main():
 
         print()
 
+    # 跳过（enabled=false）的账号也计入通知结果，便于汇总里显示「跳过 N」
+    skipped_count = len(skipped_accounts)
+    for acc in skipped_accounts:
+        checkin_results.append({
+            'name': acc.get('name') or acc.get('url') or '未知账号',
+            'success': False,
+            'skipped': True,
+            'message': 'enabled=false，已跳过',
+            'session_expired': False
+        })
+
     # 汇总
+    summary_line = f'签到完成: 成功 {success_count}, 失败 {fail_count}'
+    if skipped_count:
+        summary_line += f', 跳过 {skipped_count}'
     print('=' * 50)
-    print(f'签到完成: 成功 {success_count}, 失败 {fail_count}')
+    print(summary_line)
     print('=' * 50)
     
     # 通知发送（NOTIFY_ONLY_FAILURE=1 时全部成功则跳过）
