@@ -34,10 +34,28 @@ def format_quota(quota: int) -> str:
         return str(quota)
 
 
+def _split_results(results: List[Dict[str, Any]]):
+    """拆成 (成功, 失败, 跳过)：skipped=True 的条目（enabled=false 的账号）不计入成功/失败"""
+    skipped_list = [r for r in results if r.get('skipped')]
+    tried = [r for r in results if not r.get('skipped')]
+    success_list = [r for r in tried if r.get('success')]
+    fail_list = [r for r in tried if not r.get('success')]
+    return success_list, fail_list, skipped_list
+
+
+def _skip_suffix(skipped_count: int) -> str:
+    """汇总行后缀：有跳过账号时追加「，跳过 N」"""
+    return f'，跳过 {skipped_count}' if skipped_count else ''
+
+
+def _title_skip_suffix(skipped_count: int) -> str:
+    """标题括号内的后缀：有跳过账号时追加「，跳过 N」"""
+    return f'，跳过 {skipped_count}' if skipped_count else ''
+
+
 def build_report_text(results: List[Dict[str, Any]], execution_time: str) -> str:
     """构建纯文本报告内容"""
-    success_list = [r for r in results if r.get('success')]
-    fail_list = [r for r in results if not r.get('success')]
+    success_list, fail_list, skipped_list = _split_results(results)
 
     lines = [
         'NewAPI 签到报告',
@@ -71,17 +89,26 @@ def build_report_text(results: List[Dict[str, Any]], execution_time: str) -> str
                 lines.append(f'  💡 建议: {r["advice"]}')
         lines.append('')
 
+    if skipped_list:
+        lines.append(f'⏭️ 跳过 ({len(skipped_list)}个):')
+        for r in skipped_list:
+            lines.append(f'  {r.get("name", "未知账号")} | {r.get("message", "已跳过")}')
+        lines.append('')
+
     lines.append('-' * 40)
-    total = len(results)
+    total = len(success_list) + len(fail_list)
     success_count = len(success_list)
     fail_count = len(fail_list)
+    skip_suffix = _skip_suffix(len(skipped_list))
 
-    if fail_count == 0:
-        lines.append(f'汇总: 全部成功 ({success_count}/{total})')
+    if total == 0 and skipped_list:
+        lines.append(f'汇总: 全部跳过 ({len(skipped_list)}个账号)')
+    elif fail_count == 0:
+        lines.append(f'汇总: 全部成功 ({success_count}/{total}){skip_suffix}')
     elif success_count == 0:
-        lines.append(f'汇总: 全部失败 ({fail_count}/{total})')
+        lines.append(f'汇总: 全部失败 ({fail_count}/{total}){skip_suffix}')
     else:
-        lines.append(f'汇总: 成功 {success_count}，失败 {fail_count}')
+        lines.append(f'汇总: 成功 {success_count}，失败 {fail_count}{skip_suffix}')
 
     expired_accounts = [r for r in fail_list if r.get('session_expired') or
                         'session' in r.get('message', '').lower() or
@@ -95,8 +122,7 @@ def build_report_text(results: List[Dict[str, Any]], execution_time: str) -> str
 
 def build_report_html(results: List[Dict[str, Any]], execution_time: str) -> str:
     """构建 HTML 格式报告"""
-    success_list = [r for r in results if r.get('success')]
-    fail_list = [r for r in results if not r.get('success')]
+    success_list, fail_list, skipped_list = _split_results(results)
 
     rows = ''
 
@@ -129,16 +155,26 @@ def build_report_html(results: List[Dict[str, Any]], execution_time: str) -> str
                 rows += (f'<tr><td colspan="3" style="padding:2px 10px 6px;color:#718096;font-size:12px;">'
                          f'💡 {r["advice"]}</td></tr>')
 
-    total = len(results)
+    if skipped_list:
+        rows += '<tr><td colspan="4" style="background:#f7fafc;font-weight:bold;padding:6px 10px;">'
+        rows += f'⏭️ 跳过 ({len(skipped_list)}个)</td></tr>'
+        for r in skipped_list:
+            rows += f'<tr><td style="padding:4px 10px;">{r.get("name", "未知账号")}</td>'
+            rows += f'<td colspan="3" style="padding:4px 10px;color:#718096;">{r.get("message", "已跳过")}</td></tr>'
+
+    total = len(success_list) + len(fail_list)
     success_count = len(success_list)
     fail_count = len(fail_list)
+    skip_suffix = _skip_suffix(len(skipped_list))
 
-    if fail_count == 0:
-        summary = f'✅ 全部成功 ({success_count}/{total})'
+    if total == 0 and skipped_list:
+        summary = f'⏭️ 全部跳过 ({len(skipped_list)}个账号)'
+    elif fail_count == 0:
+        summary = f'✅ 全部成功 ({success_count}/{total}){skip_suffix}'
     elif success_count == 0:
-        summary = f'❌ 全部失败 ({fail_count}/{total})'
+        summary = f'❌ 全部失败 ({fail_count}/{total}){skip_suffix}'
     else:
-        summary = f'成功 {success_count}，失败 {fail_count}'
+        summary = f'成功 {success_count}，失败 {fail_count}{skip_suffix}'
 
     html = f'''<!DOCTYPE html>
 <html>
@@ -172,20 +208,26 @@ def build_report_html(results: List[Dict[str, Any]], execution_time: str) -> str
 
 def _build_report_title(results: List[Dict[str, Any]]) -> str:
     """构建通知标题"""
-    success_count = len([r for r in results if r.get('success')])
-    fail_count = len([r for r in results if not r.get('success')])
+    success_list, fail_list, skipped_list = _split_results(results)
+    success_count = len(success_list)
+    fail_count = len(fail_list)
+    skipped_count = len(skipped_list)
+    skip_title = _title_skip_suffix(skipped_count)
+    skip_part = f'/跳过{skipped_count}' if skipped_count else ''
+    if success_count == 0 and fail_count == 0 and skipped_count:
+        return f'⏭️ NewAPI 签到全部跳过 ({skipped_count}个账号)'
     if fail_count == 0:
-        return f'✅ NewAPI 签到成功 ({success_count}个账号)'
+        return f'✅ NewAPI 签到成功 ({success_count}个账号{skip_title})'
     elif success_count == 0:
-        return f'❌ NewAPI 签到失败 ({fail_count}个账号)'
-    return f'📋 NewAPI 签到完成 (成功{success_count}/失败{fail_count})'
+        return f'❌ NewAPI 签到失败 ({fail_count}个账号{skip_title})'
+    return f'📋 NewAPI 签到完成 (成功{success_count}/失败{fail_count}{skip_part})'
 
 
 def build_report_markdown(results: List[Dict[str, Any]], execution_time: str) -> str:
     """构建 Markdown 格式报告（ServerChan / Webhook / 企业微信 等复用）"""
     lines = [f'**执行时间**: {execution_time}', '']
 
-    success_list = [r for r in results if r.get('success')]
+    success_list, fail_list, skipped_list = _split_results(results)
     if success_list:
         lines.append(f'### ✅ 成功 ({len(success_list)}个)')
         lines.append('')
@@ -202,7 +244,6 @@ def build_report_markdown(results: List[Dict[str, Any]], execution_time: str) ->
             lines.append(f'| {name} | {quota_str} | {message} | {days} | {lottery} |')
         lines.append('')
 
-    fail_list = [r for r in results if not r.get('success')]
     if fail_list:
         lines.append(f'### ❌ 失败 ({len(fail_list)}个)')
         lines.append('')
@@ -216,15 +257,27 @@ def build_report_markdown(results: List[Dict[str, Any]], execution_time: str) ->
             lines.append(f'| {name} | {message} |')
         lines.append('')
 
-    total = len(results)
+    if skipped_list:
+        lines.append(f'### ⏭️ 跳过 ({len(skipped_list)}个)')
+        lines.append('')
+        lines.append('| 账号 | 原因 |')
+        lines.append('|------|------|')
+        for r in skipped_list:
+            lines.append(f'| {r.get("name", "未知账号")} | {r.get("message", "已跳过")} |')
+        lines.append('')
+
+    total = len(success_list) + len(fail_list)
     success_count = len(success_list)
     fail_count = len(fail_list)
-    if fail_count == 0:
-        lines.append(f'**汇总**: 全部成功 ✨ ({success_count}/{total})')
+    skip_suffix = _skip_suffix(len(skipped_list))
+    if total == 0 and skipped_list:
+        lines.append(f'**汇总**: 全部跳过 ⏭️ ({len(skipped_list)}个账号)')
+    elif fail_count == 0:
+        lines.append(f'**汇总**: 全部成功 ✨ ({success_count}/{total}){skip_suffix}')
     elif success_count == 0:
-        lines.append(f'**汇总**: 全部失败 ⚠️ ({fail_count}/{total})')
+        lines.append(f'**汇总**: 全部失败 ⚠️ ({fail_count}/{total}){skip_suffix}')
     else:
-        lines.append(f'**汇总**: 成功 {success_count}，失败 {fail_count}')
+        lines.append(f'**汇总**: 成功 {success_count}，失败 {fail_count}{skip_suffix}')
 
     expired_accounts = [r for r in fail_list if (
         r.get('session_expired') or
@@ -242,8 +295,7 @@ def build_report_plain(results: List[Dict[str, Any]], execution_time: str) -> st
     """构建适合 IM 展示的纯文本报告（无表格，企业微信/飞书/Bark 通用）"""
     lines = [f'执行时间: {execution_time}', '']
 
-    success_list = [r for r in results if r.get('success')]
-    fail_list = [r for r in results if not r.get('success')]
+    success_list, fail_list, skipped_list = _split_results(results)
 
     if success_list:
         lines.append(f'✅ 成功 {len(success_list)} 个')
@@ -266,14 +318,23 @@ def build_report_plain(results: List[Dict[str, Any]], execution_time: str) -> st
                 message = f'[Session失效] {message}'
             lines.append(f'· {name}: {message}')
 
-    total = len(results)
+    if skipped_list:
+        lines.append('')
+        lines.append(f'⏭️ 跳过 {len(skipped_list)} 个')
+        for r in skipped_list:
+            lines.append(f'· {r.get("name", "未知账号")}: {r.get("message", "已跳过")}')
+
+    total = len(success_list) + len(fail_list)
+    skip_suffix = _skip_suffix(len(skipped_list))
     lines.append('')
-    if not fail_list:
-        lines.append(f'汇总: 全部成功 ({len(success_list)}/{total})')
+    if total == 0 and skipped_list:
+        lines.append(f'汇总: 全部跳过 ({len(skipped_list)}个账号)')
+    elif not fail_list:
+        lines.append(f'汇总: 全部成功 ({len(success_list)}/{total}){skip_suffix}')
     elif not success_list:
-        lines.append(f'汇总: 全部失败 ({len(fail_list)}/{total})')
+        lines.append(f'汇总: 全部失败 ({len(fail_list)}/{total}){skip_suffix}')
     else:
-        lines.append(f'汇总: 成功 {len(success_list)}，失败 {len(fail_list)}')
+        lines.append(f'汇总: 成功 {len(success_list)}，失败 {len(fail_list)}{skip_suffix}')
 
     expired = [r for r in fail_list if (
         r.get('session_expired') or
@@ -313,16 +374,22 @@ def send_email_notification(results: List[Dict[str, Any]], execution_time: Optio
     if not execution_time:
         execution_time = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
 
-    success_count = len([r for r in results if r.get('success')])
-    fail_count = len([r for r in results if not r.get('success')])
+    success_list, fail_list, skipped_list = _split_results(results)
+    success_count = len(success_list)
+    fail_count = len(fail_list)
+    skipped_count = len(skipped_list)
 
     # 构建邮件标题
-    if fail_count == 0:
-        subject = f'✅ NewAPI 签到成功 ({success_count}个账号)'
+    skip_title = _title_skip_suffix(skipped_count)
+    skip_part = f'/跳过{skipped_count}' if skipped_count else ''
+    if success_count == 0 and fail_count == 0 and skipped_count:
+        subject = f'⏭️ NewAPI 签到全部跳过 ({skipped_count}个账号)'
+    elif fail_count == 0:
+        subject = f'✅ NewAPI 签到成功 ({success_count}个账号{skip_title})'
     elif success_count == 0:
-        subject = f'❌ NewAPI 签到失败 ({fail_count}个账号)'
+        subject = f'❌ NewAPI 签到失败 ({fail_count}个账号{skip_title})'
     else:
-        subject = f'📋 NewAPI 签到完成 (成功{success_count}/失败{fail_count})'
+        subject = f'📋 NewAPI 签到完成 (成功{success_count}/失败{fail_count}{skip_part})'
 
     text_content = build_report_text(results, execution_time)
     html_content = build_report_html(results, execution_time)
@@ -584,7 +651,7 @@ def _build_path_webhook_url(url: str, text: str, max_url_len: int = 1800) -> str
 
 def _sanitize_results(results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """提取可安全外发的字段（绝不包含 session / cookie / token）"""
-    safe_keys = ('name', 'success', 'message', 'quota_awarded', 'checkin_count',
+    safe_keys = ('name', 'success', 'skipped', 'message', 'quota_awarded', 'checkin_count',
                  'lottery', 'session_expired')
     return [{k: r.get(k) for k in safe_keys if k in r} for r in results]
 
@@ -679,8 +746,9 @@ def _build_webhook_request(kind: str, url: str, title: str, markdown: str,
         }
 
     # generic：通用字段 + 结构化结果，方便自建服务二次加工
-    success_count = len([r for r in results if r.get('success')])
-    fail_count = len([r for r in results if not r.get('success')])
+    success_list, fail_list, skipped_list = _split_results(results)
+    success_count = len(success_list)
+    fail_count = len(fail_list)
     return 'POST', url, {
         'event': 'newapi_checkin',
         'title': title,
@@ -688,9 +756,10 @@ def _build_webhook_request(kind: str, url: str, title: str, markdown: str,
         'text': f'{title}\n\n{plain}',
         'execution_time': execution_time,
         'summary': {
-            'total': len(results),
+            'total': success_count + fail_count,
             'success': success_count,
             'fail': fail_count,
+            'skipped': len(skipped_list),
         },
         'results': _sanitize_results(results),
     }
