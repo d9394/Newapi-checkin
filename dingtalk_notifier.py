@@ -19,7 +19,8 @@ try:
 except ImportError:
     requests = None
 
-from notifier import format_quota, _split_results, _skip_suffix, _title_skip_suffix
+from notifier import (format_quota, _split_results, _skip_names,
+                      _skip_suffix, _title_skip_suffix)
 
 
 class DingTalkNotifier:
@@ -210,16 +211,9 @@ def build_checkin_report(results: List[Dict[str, Any]], execution_time: str) -> 
                 lines.append(f'> 💡 {r["advice"]}')
         lines.append('')
     
-    # 跳过列表（enabled=false）
+    # 跳过账号（enabled=false）：合并成一行
     if skipped_list:
-        lines.append(f'## ⏭️ 跳过 ({len(skipped_list)}个)')
-        lines.append('')
-        lines.append('| 账号 | 原因 |')
-        lines.append('|------|------|')
-        for r in skipped_list:
-            name = r.get('name', '未知账号')
-            message = r.get('message', '已跳过')
-            lines.append(f'| {name} | {message} |')
+        lines.append(f'⏭️ **跳过 ({len(skipped_list)}个)**: {_skip_names(skipped_list)}')
         lines.append('')
 
     # 汇总
