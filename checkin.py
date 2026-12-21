@@ -672,6 +672,7 @@ def parse_accounts(accounts_str: str) -> list:
     1. 单账号: BASE_URL#SESSION_COOKIE 或 BASE_URL#SESSION_COOKIE#ACCESS_TOKEN
     2. 多账号: BASE_URL1#SESSION1,BASE_URL2#SESSION2
     3. JSON格式: [{"url": "...", "session": "...", "access_token": "..."}]
+       JSON 条目可带 "enabled": false 临时停用该账号（默认 true）
     """
     accounts = []
 
@@ -689,6 +690,9 @@ def parse_accounts(accounts_str: str) -> list:
                         'session': item['session'],
                         'name': item.get('name', '')
                     }
+                    # enabled=false 时跳过该账号（缺省视为启用）
+                    if 'enabled' in item:
+                        account['enabled'] = bool(item['enabled'])
                     # 如果提供了 user_id，添加到账号信息中
                     if 'user_id' in item:
                         account['user_id'] = item['user_id']
@@ -924,14 +928,27 @@ def main():
         print('[错误] 账号配置解析失败')
         sys.exit(1)
 
-    print(f'共 {len(accounts)} 个账号待签到\n')
+    enabled_accounts = [a for a in accounts if a.get('enabled', True)]
+    skipped_accounts = [a for a in accounts if not a.get('enabled', True)]
+
+    if skipped_accounts:
+        skipped_names = ', '.join(
+            (a.get('name') or a.get('url') or '?') for a in skipped_accounts)
+        print(f'共 {len(enabled_accounts)} 个账号待签到'
+              f'（enabled=false 已跳过 {len(skipped_accounts)} 个: {skipped_names}）\n')
+    else:
+        print(f'共 {len(enabled_accounts)} 个账号待签到\n')
+
+    if not enabled_accounts:
+        print('[提示] 所有账号均为 enabled=false，本次不执行签到')
+        sys.exit(0)
 
     success_count = 0
     fail_count = 0
     checkin_results = []
     session_updated = False
 
-    for i, account in enumerate(accounts, 1):
+    for i, account in enumerate(enabled_accounts, 1):
         url = account['url']
         session_cookie = account['session']
         user_id = account.get('user_id')
@@ -941,7 +958,7 @@ def main():
         access_token = account.get('access_token')
         name = account.get('name') or f'账号{i}'
 
-        print(f'[{i}/{len(accounts)}] {name}')
+        print(f'[{i}/{len(enabled_accounts)}] {name}')
         print(f'  站点: {NewAPICheckin._mask_url(url)}')
         if user_id:
             print(f'  用户ID: {NewAPICheckin._mask_user_id(user_id)}')
@@ -1145,7 +1162,7 @@ def main():
             print('[Session] .env 已更新')
 
     # 如果全部失败则返回错误码
-    if fail_count == len(accounts):
+    if enabled_accounts and fail_count == len(enabled_accounts):
         sys.exit(1)
 
 
