@@ -115,11 +115,11 @@ class CloudflareBypasser:
                 except Exception:
                     pass
 
-            # 非第一轮时尝试模拟点击 CF 勾选框（managed challenge 需要人点）
+            # 非第一轮时尝试模拟点击 CF 勾选框（managed challenge 需要人点），位置轮转
             if attempt > 0:
                 try:
                     from turnstile_solver import _try_click_cf_checkbox
-                    if _try_click_cf_checkbox(page):
+                    if _try_click_cf_checkbox(page, variant=attempt - 1):
                         print('[CF 绕过] 已模拟点击 CF 勾选框，继续等待验证...')
                 except ImportError:
                     pass

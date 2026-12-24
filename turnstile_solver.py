@@ -280,11 +280,13 @@ def _dump_challenge_dom(page, tag='[Turnstile]'):
         print(f'{tag} DOM dump 失败: {e}')
 
 
-def _try_click_cf_checkbox(page, verbose=True) -> bool:
+def _try_click_cf_checkbox(page, verbose=True, variant=0) -> bool:
     """
     点击 CF 挑战页里的 Turnstile 勾选框（managed challenge 会卡在「Just a moment」等人点）。
-    勾选框在 challenges.cloudflare.com 的跨域 iframe 里，DOM 查不到，用坐标点击：
-    组件固定 300x65，勾选框在左侧中间。
+    勾选框渲染在 closed shadow DOM 里，DOM 查不到，只能坐标点击。
+    实测（run 51549753899）：挑战页无 iframe，widget 是内联的（input cf-chl-widget-*_response），
+    其祖先壳宽 896 高 69，可见 300x65 的 widget 在壳内【水平居中】，
+    勾选框在 widget 左侧中间。壳左缘+30 点击未命中 → 用 variant 轮转多候选位置。
     """
     try:
         box = page.evaluate("""(() => {
@@ -345,11 +347,21 @@ def _try_click_cf_checkbox(page, verbose=True) -> bool:
         if box['sel'] == 'input[type=checkbox]':
             cx = box['x'] + box['w'] / 2
             cy = box['y'] + box['h'] / 2
+            desc = 'checkbox'
         else:
-            cx = box['x'] + 30
+            # 候选位置轮转：widget 居中(300 宽勾选框-122)/居中(330 宽-137)/壳左缘+30/居中-90
+            cands = [
+                (box['x'] + box['w'] / 2 - 122, 'widget居中300'),
+                (box['x'] + box['w'] / 2 - 137, 'widget居中330'),
+                (box['x'] + 30, '壳左缘'),
+                (box['x'] + box['w'] / 2 - 90, 'widget居中半宽'),
+                (box['x'] + 60, '壳左缘60'),
+            ]
+            cx, desc = cands[variant % len(cands)]
             cy = box['y'] + box['h'] / 2
         if verbose:
-            print(f"[Turnstile] 检测到 CF 验证框 ({box['sel']})，模拟点击勾选框 ({cx:.0f}, {cy:.0f})")
+            print(f"[Turnstile] 检测到 CF 验证框 ({box['sel']}, {box['w']:.0f}x{box['h']:.0f})，"
+                  f"模拟点击勾选框[{desc}] ({cx:.0f}, {cy:.0f})")
         page.mouse.move(cx - 15, cy - 8)
         time.sleep(0.4)
         page.mouse.move(cx - 3, cy)
@@ -377,9 +389,9 @@ def _wait_cf_pass(page, base_url, timeout=150, verbose=True):
             return True
         if verbose:
             print(f'[Turnstile] 等待 CF 验证通过: {title[:40]}')
-        # 卡在挑战页超过 15s 时，尝试点击验证勾选框（每 15s 一次，最多 5 次）
-        if time.time() - last_click > 15 and clicks < 5:
-            if _try_click_cf_checkbox(page, verbose=verbose):
+        # 卡在挑战页超过 15s 时，尝试点击验证勾选框（每 15s 一次，最多 8 次，位置轮转）
+        if time.time() - last_click > 15 and clicks < 8:
+            if _try_click_cf_checkbox(page, verbose=verbose, variant=clicks + misses):
                 clicks += 1
             else:
                 misses += 1
