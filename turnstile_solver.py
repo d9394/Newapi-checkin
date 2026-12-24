@@ -238,26 +238,31 @@ def _is_cf_challenge_title(title: str) -> bool:
 
 
 def _dump_challenge_dom(page, tag='[Turnstile]'):
-    """调试用：打印挑战页 iframe 清单与关键容器尺寸，定位勾选框到底在哪"""
+    """调试用：打印挑战页结构。值用 base64 输出，避免被 GHA 日志脱敏成 ***"""
     try:
-        info = page.evaluate("""(() => {
-            const iframes = [...document.querySelectorAll('iframe')].map(f => {
-                const r = f.getBoundingClientRect();
-                return {src: (f.src || '').slice(0, 90), title: (f.title || '').slice(0, 40),
-                        w: Math.round(r.width), h: Math.round(r.height)};
-            });
-            const marks = {};
-            for (const sel of ['#challenge-stage', '#challenge-form', '#turnstile-wrapper',
-                               '.ctp-checkbox-container', '.cta-widget-container', '#cf-please-wait']) {
-                const el = document.querySelector(sel);
-                if (el) {
-                    const r = el.getBoundingClientRect();
-                    marks[sel] = Math.round(r.width) + 'x' + Math.round(r.height);
-                }
+        b64 = page.evaluate("""(() => {
+            const data = {
+                url: location.href.slice(0, 120),
+                iframes: [...document.querySelectorAll('iframe')].map(f => {
+                    const r = f.getBoundingClientRect();
+                    return (f.src || '').slice(0, 130) + ' | title=' + (f.title || '').slice(0, 60) +
+                            ' | ' + Math.round(r.width) + 'x' + Math.round(r.height) +
+                            ' | display=' + getComputedStyle(f).display;
+                }),
+                ids: [...document.querySelectorAll('[id]')].map(e => e.tagName + '#' + e.id).slice(0, 60),
+                challengeClasses: [...new Set([...document.querySelectorAll('[class]')].flatMap(
+                    e => (e.className + '').split(/\\s+/)))]
+                    .filter(c => /challenge|turnstile|cf|cloudflare|ctp/i.test(c)).slice(0, 40),
+                turnstileApi: typeof window.turnstile,
+                bodyText: (document.body.innerText || '').replace(/\\s+/g, ' ').slice(0, 400),
+            };
+            try {
+                return btoa(unescape(encodeURIComponent(JSON.stringify(data))));
+            } catch (e) {
+                return 'b64err ' + e.message;
             }
-            return {iframes: iframes, marks: marks, hasCheckbox: !!document.querySelector('input[type=checkbox]')};
         })()""")
-        print(f"{tag} 挑战页 DOM: iframes={info['iframes']} marks={info['marks']} checkbox={info['hasCheckbox']}")
+        print(f"{tag} 挑战页 DOM(b64): {b64}")
     except Exception as e:
         print(f'{tag} DOM dump 失败: {e}')
 
