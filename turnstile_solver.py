@@ -169,7 +169,7 @@ def _launch_chrome(proxy=None, url=None):
     raise RuntimeError('等待 Chrome CDP 端口超时（40s）')
 
 
-def _solve_in_page(page, sitekey, max_wait=90, verbose=True):
+def _solve_in_page(page, sitekey, max_wait=150, verbose=True):
     """在当前页面渲染 Turnstile 并自动点击，返回 token 或 None"""
     page.evaluate(RENDER_JS, sitekey)
 
@@ -228,13 +228,24 @@ def _solve_in_page(page, sitekey, max_wait=90, verbose=True):
     return None
 
 
-def _wait_cf_pass(page, base_url, timeout=60, verbose=True):
+def _is_cf_challenge_title(title: str) -> bool:
+    """标题是否仍是 CF 挑战页（中英文标题都要认）"""
+    low = (title or '').lower()
+    return any(k in low for k in (
+        'just a moment', '请稍候', '稍候', 'checking your browser', '检查您的浏览器',
+        'attention required', 'verify you are human', '正在验证', 'ddos-guard',
+    )) or ('cloudflare' in low and 'challenge' in low)
+
+
+def _wait_cf_pass(page, base_url, timeout=150, verbose=True):
     """导航到站点并等待 CF 验证通过，返回是否成功"""
-    page.goto(base_url, wait_until='domcontentloaded', timeout=45000)
+    page.goto(base_url, wait_until='domcontentloaded', timeout=60000)
     start = time.time()
     while time.time() - start < timeout:
         title = page.title()
-        if 'Attention Required' not in title and 'Just a moment' not in title:
+        if not _is_cf_challenge_title(title):
+            if verbose:
+                print(f'[Turnstile] CF 验证通过: Title="{title[:40]}" (耗时 {int(time.time() - start)}s)')
             return True
         if verbose:
             print(f'[Turnstile] 等待 CF 验证通过: {title[:40]}')
@@ -243,7 +254,7 @@ def _wait_cf_pass(page, base_url, timeout=60, verbose=True):
 
 
 def solve_and_checkin(base_url: str, sitekey: str = None, auth_headers: dict = None,
-                      proxy: str = None, max_wait: int = 120, verbose: bool = True):
+                      proxy: str = None, max_wait: int = 180, verbose: bool = True):
     """
     在站点页面内完成 Turnstile 解验证 + 签到全流程（requests 被 CF 拦也能走通）
 
@@ -376,7 +387,7 @@ def solve_and_checkin(base_url: str, sitekey: str = None, auth_headers: dict = N
             pass
 
 
-def get_turnstile_token(sitekey: str, proxy: str = None, max_wait: int = 90, verbose: bool = True):
+def get_turnstile_token(sitekey: str, proxy: str = None, max_wait: int = 150, verbose: bool = True):
     """本地页面渲染 Turnstile 组件并自动点击，返回 token（调试用）"""
     if proxy is None:
         proxy = _get_system_proxy()

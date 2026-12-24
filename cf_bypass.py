@@ -81,21 +81,26 @@ class CloudflareBypasser:
     def is_available(self) -> bool:
         return self._playwright_available
 
-    def _solve_cf_challenge(self, page, max_attempts: int = 5, wait_seconds: int = 8) -> bool:
+    @staticmethod
+    def _is_cf_challenge_title(title: str) -> bool:
+        """标题是否仍是 CF 挑战页（中英文标题都要认，否则中文「请稍候…」会被误判为已通过）"""
+        low = (title or '').lower()
+        return any(k in low for k in (
+            'just a moment', '请稍候', '稍候', 'checking your browser', '检查您的浏览器',
+            'attention required', 'verify you are human', '正在验证', 'ddos-guard',
+        )) or ('cloudflare' in low and 'challenge' in low)
+
+    def _solve_cf_challenge(self, page, max_attempts: int = 12, wait_seconds: int = 10) -> bool:
         """
         解决 CF 验证挑战
+
+        放宽等待：max_attempts × wait_seconds（默认 12 × 10 ≈ 120s）给慢速挑战页足够时间
         """
         for attempt in range(max_attempts):
             title = page.title()
-            current_url = page.url
             print(f'[CF 绕过] 检查 CF 验证状态 (尝试 {attempt + 1}/{max_attempts}): Title="{title[:50]}"')
 
-            is_cf_challenge = (
-                'Just a moment' in title or
-                'Checking your browser' in title or
-                'Attention Required' in title or
-                'cloudflare' in title.lower() and 'challenge' in title.lower()
-            )
+            is_cf_challenge = self._is_cf_challenge_title(title)
 
             if not is_cf_challenge:
                 print(f'[CF 绕过] CF 验证已通过: Title="{title}"')
@@ -109,20 +114,14 @@ class CloudflareBypasser:
             time.sleep(wait_seconds)
 
         title = page.title()
-        is_cf_challenge = (
-            'Just a moment' in title or
-            'Checking your browser' in title or
-            'Attention Required' in title or
-            'cloudflare' in title.lower() and 'challenge' in title.lower()
-        )
-        if not is_cf_challenge:
+        if not self._is_cf_challenge_title(title):
             print(f'[CF 绕过] CF 验证已通过: Title="{title}"')
             return True
 
         print('[CF 绕过] CF 验证未能自动解决')
         return False
 
-    def bypass_and_checkin(self, timeout: int = 90) -> Optional[dict]:
+    def bypass_and_checkin(self, timeout: int = 120) -> Optional[dict]:
         """
         在同一个 Playwright 会话中完成 CF 绕过 + 签到
 
@@ -176,7 +175,7 @@ class CloudflareBypasser:
                 print('[CF 绕过] 正在加载页面并等待 CF 验证...')
                 page.goto(self.base_url, wait_until='domcontentloaded', timeout=timeout * 1000)
 
-                cf_solved = self._solve_cf_challenge(page, max_attempts=6, wait_seconds=8)
+                cf_solved = self._solve_cf_challenge(page, max_attempts=12, wait_seconds=10)
 
                 if not cf_solved:
                     print('[CF 绕过] CF 验证无法自动通过，尝试直接签到...')
@@ -223,7 +222,7 @@ class CloudflareBypasser:
                     if not user_text and self.session_cookie:
                         print('[CF 绕过] localStorage 无 user 数据， 尝试访问登录页...')
                         page.goto(f'{self.base_url}/login', wait_until='domcontentloaded', timeout=20000)
-                        self._solve_cf_challenge(page, max_attempts=3, wait_seconds=5)
+                        self._solve_cf_challenge(page, max_attempts=6, wait_seconds=8)
                         user_text = page.evaluate('() => localStorage.getItem("user")')
                 except Exception:
                     pass
