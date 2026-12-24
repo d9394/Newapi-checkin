@@ -237,6 +237,31 @@ def _is_cf_challenge_title(title: str) -> bool:
     )) or ('cloudflare' in low and 'challenge' in low)
 
 
+def _dump_challenge_dom(page, tag='[Turnstile]'):
+    """调试用：打印挑战页 iframe 清单与关键容器尺寸，定位勾选框到底在哪"""
+    try:
+        info = page.evaluate("""(() => {
+            const iframes = [...document.querySelectorAll('iframe')].map(f => {
+                const r = f.getBoundingClientRect();
+                return {src: (f.src || '').slice(0, 90), title: (f.title || '').slice(0, 40),
+                        w: Math.round(r.width), h: Math.round(r.height)};
+            });
+            const marks = {};
+            for (const sel of ['#challenge-stage', '#challenge-form', '#turnstile-wrapper',
+                               '.ctp-checkbox-container', '.cta-widget-container', '#cf-please-wait']) {
+                const el = document.querySelector(sel);
+                if (el) {
+                    const r = el.getBoundingClientRect();
+                    marks[sel] = Math.round(r.width) + 'x' + Math.round(r.height);
+                }
+            }
+            return {iframes: iframes, marks: marks, hasCheckbox: !!document.querySelector('input[type=checkbox]')};
+        })()""")
+        print(f"{tag} 挑战页 DOM: iframes={info['iframes']} marks={info['marks']} checkbox={info['hasCheckbox']}")
+    except Exception as e:
+        print(f'{tag} DOM dump 失败: {e}')
+
+
 def _try_click_cf_checkbox(page, verbose=True) -> bool:
     """
     点击 CF 挑战页里的 Turnstile 勾选框（managed challenge 会卡在「Just a moment」等人点）。
@@ -245,36 +270,63 @@ def _try_click_cf_checkbox(page, verbose=True) -> bool:
     """
     try:
         box = page.evaluate("""(() => {
-            const hosts = [
-                ...document.querySelectorAll('iframe[src*="challenges.cloudflare.com"]'),
-                ...document.querySelectorAll('iframe[title*="Cloudflare"], iframe[title*="Widget"]'),
+            const sels = [
+                'iframe[src*="challenges.cloudflare.com"]',
+                'iframe[src*="cdn-cgi/challenge-platform"]',
+                'iframe[title*="Cloudflare"]',
+                'iframe[title*="cloudflare"]',
+                'iframe[title*="Widget"]',
+                '#challenge-stage iframe',
+                '#turnstile-wrapper iframe',
+                '.cta-widget-container iframe',
             ];
-            for (const f of hosts) {
-                const r = f.getBoundingClientRect();
-                if (r.width > 100 && r.height > 30) {
-                    return {x: r.x, y: r.y, w: r.width, h: r.height};
+            for (const sel of sels) {
+                for (const f of document.querySelectorAll(sel)) {
+                    const r = f.getBoundingClientRect();
+                    if (r.width >= 100 && r.height >= 30) {
+                        return {x: r.x, y: r.y, w: r.width, h: r.height, sel: sel};
+                    }
                 }
             }
-            const wrap = document.querySelector('#challenge-stage, .ctp-checkbox-container');
-            if (wrap) {
-                const r = wrap.getBoundingClientRect();
-                if (r.width > 30) return {x: r.x, y: r.y, w: r.width, h: r.height};
+            // 容器兜底：iframe 未渲染时容器本身也能定位勾选框
+            for (const sel of ['.ctp-checkbox-container', '#challenge-stage', '.cta-widget-container']) {
+                const el = document.querySelector(sel);
+                if (el) {
+                    const r = el.getBoundingClientRect();
+                    if (r.width >= 200 && r.height >= 40) {
+                        return {x: r.x, y: r.y, w: r.width, h: r.height, sel: sel};
+                    }
+                }
+            }
+            // 主文档 checkbox（少数挑战页直接内联）
+            const cb = document.querySelector('input[type=checkbox]');
+            if (cb) {
+                const r = cb.getBoundingClientRect();
+                if (r.width > 0) {
+                    return {x: r.x, y: r.y, w: r.width, h: r.height, sel: 'input[type=checkbox]'};
+                }
             }
             return null;
         })()""")
         if not box:
             return False
-        cx = box['x'] + 30
-        cy = box['y'] + box['h'] / 2
+        if box['sel'] == 'input[type=checkbox]':
+            cx = box['x'] + box['w'] / 2
+            cy = box['y'] + box['h'] / 2
+        else:
+            cx = box['x'] + 30
+            cy = box['y'] + box['h'] / 2
         if verbose:
-            print(f'[Turnstile] 检测到 CF 验证框，模拟点击勾选框 ({cx:.0f}, {cy:.0f})')
+            print(f"[Turnstile] 检测到 CF 验证框 ({box['sel']})，模拟点击勾选框 ({cx:.0f}, {cy:.0f})")
         page.mouse.move(cx - 15, cy - 8)
         time.sleep(0.4)
         page.mouse.move(cx - 3, cy)
         time.sleep(0.4)
         page.mouse.click(cx, cy)
         return True
-    except Exception:
+    except Exception as e:
+        if verbose:
+            print(f'[Turnstile] 点击尝试异常: {e}')
         return False
 
 
@@ -284,6 +336,7 @@ def _wait_cf_pass(page, base_url, timeout=150, verbose=True):
     start = time.time()
     last_click = 0.0
     clicks = 0
+    misses = 0
     while time.time() - start < timeout:
         title = page.title()
         if not _is_cf_challenge_title(title):
@@ -296,6 +349,11 @@ def _wait_cf_pass(page, base_url, timeout=150, verbose=True):
         if time.time() - last_click > 15 and clicks < 5:
             if _try_click_cf_checkbox(page, verbose=verbose):
                 clicks += 1
+            else:
+                misses += 1
+                # 前两次找不到框时 dump DOM，便于定位选择器问题
+                if misses in (1, 4):
+                    _dump_challenge_dom(page)
             last_click = time.time()
         time.sleep(5)
     return False

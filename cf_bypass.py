@@ -95,6 +95,7 @@ class CloudflareBypasser:
         解决 CF 验证挑战
 
         放宽等待：max_attempts × wait_seconds（默认 12 × 10 ≈ 120s）给慢速挑战页足够时间
+        managed challenge 会停在「Just a moment」等人点勾选框，这里同步模拟点击
         """
         for attempt in range(max_attempts):
             title = page.title()
@@ -105,6 +106,25 @@ class CloudflareBypasser:
             if not is_cf_challenge:
                 print(f'[CF 绕过] CF 验证已通过: Title="{title}"')
                 return True
+
+            # 第 3、8 轮 dump 一次挑战页 DOM（调试用，只打两次）
+            if attempt in (2, 7):
+                try:
+                    from turnstile_solver import _dump_challenge_dom
+                    _dump_challenge_dom(page, tag='[CF 绕过]')
+                except Exception:
+                    pass
+
+            # 非第一轮时尝试模拟点击 CF 勾选框（managed challenge 需要人点）
+            if attempt > 0:
+                try:
+                    from turnstile_solver import _try_click_cf_checkbox
+                    if _try_click_cf_checkbox(page):
+                        print('[CF 绕过] 已模拟点击 CF 勾选框，继续等待验证...')
+                except ImportError:
+                    pass
+                except Exception:
+                    pass
 
             print(f'[CF 绕过] CF 验证页面，等待自动解决 ({attempt + 1}/{max_attempts})...')
             try:
