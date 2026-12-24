@@ -276,7 +276,7 @@ class CloudflareBypasser:
                         const message = data.message || data.msg || data.data || '签到完成';
                         const msgStr = typeof message === 'string' ? message : JSON.stringify(message);
                         const alreadyKeywords = ['已签到', '已经签到', 'already', '重复签到'];
-                        const alreadyCheckedIn = !success && alreadyKeywords.some(k => msgStr.includes(k));
+                        const alreadyCheckedIn = !success && alreadyKeywords.some(k => msgStr.toLowerCase().includes(k));
                         return {
                             success: success || alreadyCheckedIn,
                             alreadyCheckedIn,

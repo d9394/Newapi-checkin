@@ -237,10 +237,53 @@ def _is_cf_challenge_title(title: str) -> bool:
     )) or ('cloudflare' in low and 'challenge' in low)
 
 
+def _try_click_cf_checkbox(page, verbose=True) -> bool:
+    """
+    点击 CF 挑战页里的 Turnstile 勾选框（managed challenge 会卡在「Just a moment」等人点）。
+    勾选框在 challenges.cloudflare.com 的跨域 iframe 里，DOM 查不到，用坐标点击：
+    组件固定 300x65，勾选框在左侧中间。
+    """
+    try:
+        box = page.evaluate("""(() => {
+            const hosts = [
+                ...document.querySelectorAll('iframe[src*="challenges.cloudflare.com"]'),
+                ...document.querySelectorAll('iframe[title*="Cloudflare"], iframe[title*="Widget"]'),
+            ];
+            for (const f of hosts) {
+                const r = f.getBoundingClientRect();
+                if (r.width > 100 && r.height > 30) {
+                    return {x: r.x, y: r.y, w: r.width, h: r.height};
+                }
+            }
+            const wrap = document.querySelector('#challenge-stage, .ctp-checkbox-container');
+            if (wrap) {
+                const r = wrap.getBoundingClientRect();
+                if (r.width > 30) return {x: r.x, y: r.y, w: r.width, h: r.height};
+            }
+            return null;
+        })()""")
+        if not box:
+            return False
+        cx = box['x'] + 30
+        cy = box['y'] + box['h'] / 2
+        if verbose:
+            print(f'[Turnstile] 检测到 CF 验证框，模拟点击勾选框 ({cx:.0f}, {cy:.0f})')
+        page.mouse.move(cx - 15, cy - 8)
+        time.sleep(0.4)
+        page.mouse.move(cx - 3, cy)
+        time.sleep(0.4)
+        page.mouse.click(cx, cy)
+        return True
+    except Exception:
+        return False
+
+
 def _wait_cf_pass(page, base_url, timeout=150, verbose=True):
     """导航到站点并等待 CF 验证通过，返回是否成功"""
     page.goto(base_url, wait_until='domcontentloaded', timeout=60000)
     start = time.time()
+    last_click = 0.0
+    clicks = 0
     while time.time() - start < timeout:
         title = page.title()
         if not _is_cf_challenge_title(title):
@@ -249,6 +292,11 @@ def _wait_cf_pass(page, base_url, timeout=150, verbose=True):
             return True
         if verbose:
             print(f'[Turnstile] 等待 CF 验证通过: {title[:40]}')
+        # 卡在挑战页超过 15s 时，尝试点击验证勾选框（每 15s 一次，最多 5 次）
+        if time.time() - last_click > 15 and clicks < 5:
+            if _try_click_cf_checkbox(page, verbose=verbose):
+                clicks += 1
+            last_click = time.time()
         time.sleep(5)
     return False
 

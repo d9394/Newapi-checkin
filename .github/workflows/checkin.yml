@@ -10,6 +10,8 @@ on:
 jobs:
   checkin:
     runs-on: ubuntu-latest
+    # 整体兜底：CF 等待放宽后单次运行可达 15~25 分钟
+    timeout-minutes: 35
 
     steps:
       - name: 检出代码
@@ -33,6 +35,8 @@ jobs:
 
       - name: 执行签到（xvfb 虚拟显示，含 Turnstile 解验证）
         env:
+          # 关掉 stdout 块缓冲，日志实时可见（否则看起来像卡死）
+          PYTHONUNBUFFERED: '1'
           CONFIG_URL: ${{ secrets.CONFIG_URL }}
           CONFIG_AUTH: ${{ secrets.CONFIG_AUTH }}
           NEWAPI_ACCOUNTS: ${{ secrets.NEWAPI_ACCOUNTS }}
