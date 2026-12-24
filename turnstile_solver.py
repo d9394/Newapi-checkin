@@ -253,6 +253,19 @@ def _dump_challenge_dom(page, tag='[Turnstile]'):
                 challengeClasses: [...new Set([...document.querySelectorAll('[class]')].flatMap(
                     e => (e.className + '').split(/\\s+/)))]
                     .filter(c => /challenge|turnstile|cf|cloudflare|ctp/i.test(c)).slice(0, 40),
+                widgetChain: (() => {
+                    const resp = document.querySelector('input[id^="cf-chl-widget-"][id$="_response"]');
+                    if (!resp) return null;
+                    const out = [];
+                    let el = resp.parentElement;
+                    for (let i = 0; i < 6 && el; i++) {
+                        const r = el.getBoundingClientRect();
+                        out.push((el.id || el.tagName) + ':' + Math.round(r.width) + 'x' +
+                                 Math.round(r.height) + '@' + Math.round(r.x) + ',' + Math.round(r.y));
+                        el = el.parentElement;
+                    }
+                    return out;
+                })(),
                 turnstileApi: typeof window.turnstile,
                 bodyText: (document.body.innerText || '').replace(/\\s+/g, ' ').slice(0, 400),
             };
@@ -275,6 +288,20 @@ def _try_click_cf_checkbox(page, verbose=True) -> bool:
     """
     try:
         box = page.evaluate("""(() => {
+            // 1) 内联 CF 挑战页：隐藏 input cf-chl-widget-*_response，widget 壳是其祖先 div
+            //    （勾选框渲染在 closed shadow DOM 里，DOM 查不到，只能坐标点击）
+            const resp = document.querySelector('input[id^="cf-chl-widget-"][id$="_response"]');
+            if (resp) {
+                let el = resp.parentElement;
+                for (let i = 0; i < 6 && el; i++) {
+                    const r = el.getBoundingClientRect();
+                    if (r.width >= 100 && r.height >= 40) {
+                        return {x: r.x, y: r.y, w: r.width, h: r.height,
+                                sel: 'cf-chl-widget-shell#' + (el.id || el.tagName)};
+                    }
+                    el = el.parentElement;
+                }
+            }
             const sels = [
                 'iframe[src*="challenges.cloudflare.com"]',
                 'iframe[src*="cdn-cgi/challenge-platform"]',
